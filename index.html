@@ -17,13 +17,94 @@
 const $=id=>document.getElementById(id),app=$('app'),modal=$('modal')
 const paths=['M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z','M2 6h12v11H8M4 17H2V6M14 9h4l4 5v3h-2m-4 0h-2M8 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0m12 0a2 2 0 1 1-4 0 2 2 0 1 1 4 0','M15 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M12 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 4q6 3 0 7M17 14q5 1 5 7','M5 2l3 2 4-2 4 2 3-2v20l-3-2-4 2-4-2-3 2zM9 9h6M9 14h5','M3 20h18M5 16v-5m7 5V4m7 12V8','M5 3h10l4 4v14H5zM9 11h6M9 15h6M14 3v5h5','M3 6h18v14H3zM3 6l14-4v4M21 11h-6v4h6','M12 2v20M17 6H10a3 3 0 0 0 0 6h4a3 3 0 0 1 0 6H6','M4 17l6-6 4 4 7-9M15 6h6v6','M12 4v16M4 12h16','M4 16v5h16v-5M12 16V3m-5 5 5-5 5 5','M3 5h18v16H3zM7 3v4m10-4v4M3 10h18']
 function icon(i){return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="'+paths[i]+'"/></svg>'}
-const pages=['Overview','Loads','Drivers','Expenses','Profit & loss','Statements','Receivables','Owner-operators','Users'],statuses=['Booked','In transit','Delivered','Invoiced','Paid'],types=['Company driver','Owner-operator'],methods=['% of gross','Per mile','Flat per load'],cats=['Fuel','Maintenance','Insurance','Tolls','Dispatch','Factoring','Truck lease','Other'],kinds=['Carrier expense','Reimbursement','Advance','Chargeback','Bonus'],colors=['#11284e','#cc302d','#799bca','#e2a12f','#c0a3ed']
+const pages=['Overview','Loads','Drivers','Expenses','Profit & loss','Statements','Receivables','Owner-operators','Users'],statuses=['Booked','In transit','Delivered','Invoiced','Paid'],types=['Company driver','Owner-operator'],methods=['% of gross','Per mile','Flat per load','Gross less MC %'],cats=['Fuel','Maintenance','Insurance','Tolls','Dispatch','Factoring','Truck lease','Other'],kinds=['Carrier expense','Reimbursement','Advance','Chargeback','Bonus'],colors=['#11284e','#cc302d','#799bca','#e2a12f','#c0a3ed']
 const iso=d=>[d.getFullYear(),String(d.getMonth()+1).padStart(2,'0'),String(d.getDate()).padStart(2,'0')].join('-'),today=iso(new Date()),shift=(s,n)=>{let d=new Date(s+'T12:00');d.setDate(d.getDate()+n);return iso(d)},dt=s=>new Date(s+'T12:00').toLocaleDateString('en-US',{month:'short',day:'numeric'}),uid=()=>crypto.randomUUID()
 const esc=v=>String(v??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),money=v=>(v||0).toLocaleString('en-US',{style:'currency',currency:'USD',minimumFractionDigits:v%1?2:0,maximumFractionDigits:2}),round=v=>Math.sign(v)*Math.round(Math.abs(v)*100+1e-8)/100,sum=(a,f)=>round(a.reduce((s,x)=>s+f(x),0)),empty=()=>({loads:[],people:[],costs:[]})
 let allDates=true;let db,live,rev='',demo=false,page=0,period='Last 30 days',from=shift(today,-29),to=today,person='',truck='',query='',filter='',busy=false
-const driver=id=>db.people.find(p=>p.id===id),nameOf=id=>esc(driver(id)?.name||'Unassigned'),within=x=>x.date>=from&&x.date<=to,earned=l=>statuses.indexOf(l.status)>=2,gross=l=>round(+l.rate + +l.extra),miles=l=>+l.loaded + +l.dead,pay=l=>round(+l.pay*(l.method===methods[0]?gross(l)/100:l.method===methods[1]?miles(l):1)),isExpense=c=>[0,1,4].includes(kinds.indexOf(c.kind)),amount=c=>+c.amount,delta=c=>amount(c)*(c.kind==='Driver pay'||[2,3].includes(kinds.indexOf(c.kind))?-1:1)
+const driver=id=>db.people.find(p=>p.id===id),nameOf=id=>esc(driver(id)?.name||'Unassigned'),within=x=>x.date>=from&&x.date<=to,earned=l=>statuses.indexOf(l.status)>=2,gross=l=>round(+l.rate + +l.extra),miles=l=>+l.loaded + +l.dead,pay=l=>l.method===methods[3]?round(gross(l)-round(gross(l)*+l.pay/100)):round(+l.pay*(l.method===methods[0]?gross(l)/100:l.method===methods[1]?miles(l):1)),isExpense=c=>[0,1,4].includes(kinds.indexOf(c.kind)),amount=c=>+c.amount,delta=c=>amount(c)*(c.kind==='Driver pay'||[2,3].includes(kinds.indexOf(c.kind))?-1:1)
 const flows=['Owner pays driver','Jaabo deducts driver pay from owner','Jaabo pays driver in addition']
 const isOwner=p=>p?.type===types[1], owners=()=>db.people.filter(isOwner), drivers=()=>db.people.filter(p=>!isOwner(p))
+const mcBasis=methods[3]
+function splitInfo(l){
+ let p=l.owner?ownerTerms(l):l,assigned=!!(l.owner||l.person)
+ let share=assigned?pay(p):0,remaining=round(gross(l)-share)
+ let explicit=p.method===mcBasis,rate=explicit?+p.pay:p.method===methods[0]?round(100-(+p.pay)):null
+ let label=!assigned?'Unassigned':explicit?'MC fee':l.owner&&rate!==null?'MC share':'Balance'
+ return {share,remaining,label,rate,explicit,detail:assigned?label+(rate===null?'':' '+rate+'%')+' · '+money(remaining):'Unassigned'}
+}
+function byOwner(l){return !!(l.owner&&l.person&&l.flow===flows[0])}
+function financialLines(loads,costs,owner,has,w,plus,minus,due){
+ let rows=[],total=sum(loads,gross),outside=owner?0:sum(loads.filter(byOwner),pay)
+ let remainder=round(total-w),upstream=loads.some(l=>l.owner)&&!owner
+ if(has('overall')){
+  if(has('gross'))rows.push(['Gross freight including accessorials',total])
+  if(has('split')&&has('gross')){
+   let groups=new Map()
+   for(let l of loads){
+    let s=splitInfo(l),label=s.label+(s.rate===null?'':' · '+s.rate+'%')+(s.label==='Balance'?' before costs':'')
+    groups.set(label,round((groups.get(label)||0)+s.remaining))
+   }
+   for(let [k,v] of groups)rows.push([k+(upstream?' (reference only)':''),-v])
+  }
+  if(has('pay'))rows.push([owner?'Owner earnings before adjustments':'Driver earnings under pay terms',w])
+  if(has('flow')&&outside)rows.push(['Less earnings payable by owner-operator',-outside])
+  let grouped=new Map()
+  for(let c of costs)grouped.set(c.kind,round((grouped.get(c.kind)||0)+delta(c)))
+  if(has('kind')&&has('amount'))for(let [k,v] of grouped)rows.push([k==='Driver pay'?'Driver pay withheld by Jaabo':k,v])
+  else{if(plus)rows.push(['Additions',plus]);if(minus)rows.push(['Deductions',minus])}
+ }
+ if(has('total'))rows.push([due<0?'Balance to review':'Net payable by Jaabo',due])
+ return rows
+}
+function breakdownHTML(doc){
+ if(!doc.lines?.length)return ''
+ return table('Settlement calculation','Item|USD',doc.lines.map(([name,n])=>tr([esc(name),money(n)],'',name.startsWith('Net ')||name.startsWith('Balance to')?'total':'')))
+}
+function settlementRegister(ls,cs){
+ let rows=[],net=0
+ for(let p of db.people){
+  let owner=isOwner(p),loads=ls.filter(l=>l[owner?'owner':'person']===p.id),costs=cs.filter(c=>c.person===p.id&&c.kind!==kinds[0])
+  if(!loads.length&&!costs.length)continue
+  let earnings=sum(loads,owner?ownerGross:pay)
+  let withheld=sum(loads.filter(l=>owner?l.person&&l.flow===flows[1]:byOwner(l)),pay)
+  let adjust=sum(costs,delta),due=round(earnings-withheld+adjust);net+=due
+  rows.push(tr([esc(p.name),owner?'Owner':'Driver',money(earnings),money(-withheld),money(adjust),money(due)],"person='"+p.id+"';go(5);unitFilter=truck;render()"))
+ }
+ if(!rows.length)return ''
+ rows.push(tr(['Net by Jaabo','','','','',money(round(net))],'','total'))
+ return table('Settlement register','Recipient|Role|Earnings|Paid by others / withheld|Adjustments|Jaabo net',rows)+'<p>Open a row for its statement. Advances and chargebacks reduce the payout without adding another expense. Negative balances require review. This register uses all entries in the period.</p>'
+}
+function showTerms(el,owner){
+ let update=()=>{
+  let p={method:el.method.value,pay:el.pay.value},n=+p.pay
+  $('termsExample').textContent=p.method===mcBasis?'Enter Jaabo’s percentage. On $1,000 of freight, Jaabo keeps '+money(round(10*n))+' and the '+(owner?'owner':'driver')+' earns '+money(round(1000-10*n))+' before adjustments.':p.method===methods[0]?'Enter the recipient’s percentage. On $1,000 the '+(owner?'owner':'driver')+' earns '+money(round(n*10))+'. The remaining '+money(round(1000-n*10))+' is before other costs.':p.method===methods[1]?'Rate per mile including deadhead.':'Fixed earnings for each load.'
+ }
+ el.method.onchange=()=>{el.pay.value='';update()};el.pay.oninput=update;update()
+}
+function percentageCharge(){
+ const {ls,cs}=statementRows(),loads=ls.filter(included),base=sum(loads,gross),id=person
+ if(!base)return alert('Select delivered loads with positive revenue first.')
+ const ref=loads.map(l=>l.id).sort(),units=[...new Set(loads.map(l=>l.truck))]
+ popup('Percentage deduction','<form id="chargeForm"><p>'+nameOf(id)+' · '+loads.length+' loads · '+money(base)+' gross</p><div class="grid"><label>Category<select name="category">'+opts(cats,'Dispatch')+'</select></label><label>Deduction (%)<input name="rate" type="number" min="0.01" max="100" step="0.01" required></label><label>Posting date<input required name="posted" type="date" min="'+from+'" max="'+to+'" value="'+(today>to?to:today<from?from:today)+'"></label><label>Description<input name="memo" maxlength="70" placeholder="Optional"></label></div><div id="chargeValue" class="note"></div><p>Use only for a separate agreed charge. The MC split is already included. This saves a fixed chargeback on the posting date and never adds a carrier expense. Review it again if loads change.</p><button class="primary">Save deduction</button></form>')
+ let form=$('chargeForm'),el=form.elements
+ function check(){
+  let amt=round(+el.rate.value*base/100),dup=db.costs.some(x=>x.person===id&&x.category===el.category.value&&x.kind==='Chargeback'&&(x.sourceLoads?.some(k=>ref.includes(k))||(!x.sourceLoads&&within(x)&&amount(x)===amt)))
+  $('chargeValue').textContent=dup?'A similar charge already exists. Review Expenses before continuing.':money(amt)+' deduction · Revised Jaabo net '+money(round(currentDoc.due-amt))
+  form.querySelector('button').disabled=!!dup||!amt||amt>base
+  return amt
+ }
+ form.oninput=check;check()
+ form.onsubmit=async e=>{
+  e.preventDefault()
+  let amt=check(),b=form.querySelector('button')
+  if(b.disabled||busy)return
+  b.disabled=true;busy=true
+  try{
+   await save('costs',[{id:uid(),desc:(el.memo.value.trim()||el.category.value)+' · '+el.rate.value+'% of '+money(base),kind:'Chargeback',date:el.posted.value,category:el.category.value,person:id,amount:String(amt),truck:units.length===1?units[0]:'',sourceLoads:ref},...db.costs])
+  }catch(err){alert(err.message)}finally{busy=false;b.disabled=false}
+ }
+}
+
 function ownerTerms(l){return {...l,method:l.ownerMethod||methods[0],pay:l.ownerPay||0}}
 function ownerGross(l){return l.owner?pay(ownerTerms(l)):0}
 function carrierCost(l){return l.owner?round(ownerGross(l)+(l.flow===flows[2]?pay(l):0)):pay(l)}
@@ -36,10 +117,10 @@ function roster(owner){
  return table(owner?'Owner-operators':'Drivers','Name|'+(owner?'Linked drivers':'Owner / carrier')+'|Truck|Default pay|Phone|Statements'+(owner?'|Team':''),rows,'',owner?'Add an owner-operator, then link their drivers. Owners can also drive their own trucks.':'Add a driver for Jaabo or assign one to an owner-operator.')
 }
 function peopleFields(x,sel,field,unit,terms,owner,parent){
- return field('name',owner?'Owner or company name':'Driver name')+field('phone','Phone','tel','',false)+(owner?'':sel('owner','Owner-operator',[['','Jaabo Express'],...owners().map(p=>[p.id,p.name])],parent||''))+unit+terms+'<p class=wide>Enter 25 for 25% or 0.65 for 65¢ per mile including deadhead. Changes apply to new load assignments. Existing loads keep their saved terms.</p>'
+ return field('name',owner?'Owner or company name':'Driver name')+field('phone','Phone','tel','',false)+(owner?'':sel('owner','Owner-operator',[['','Jaabo Express'],...owners().map(p=>[p.id,p.name])],parent||''))+unit+terms+'<p class=wide><span id=termsExample></span> Changes apply to new load assignments. Existing loads keep their saved terms.</p>'
 }
 function loadOwnerFields(sel,field){
- return '<div class="wide end"><h3>Owner settlement</h3><p>Choose an owner without a driver for a self-driven load.</p></div>'+sel('owner','Owner-operator',[['','No owner · Jaabo'],...owners().map(o=>[o.id,o.name])])+'<div id=ownerDetails class="wide grid">'+sel('ownerMethod','Owner pay basis',methods)+field('ownerPay','Owner rate (% or USD)','number',0)+sel('flow','Driver payment',flows)+'</div>'
+ return '<div class="wide end"><h3>Owner settlement</h3><p>Choose an owner without a driver for a self-driven load.</p></div>'+sel('owner','Owner-operator',[['','No owner · Jaabo'],...owners().map(o=>[o.id,o.name])])+'<div id=ownerDetails class="wide grid">'+sel('ownerMethod','Owner pay basis',methods)+field('ownerPay','Owner or MC rate per basis','number',0)+sel('flow','Driver payment',flows)+'</div>'
 }
 function wireLoad(el,calc){
  const details=()=>{$('ownerDetails').style.display=el.owner.value?'grid':'none';el.flow.parentElement.style.display=el.person.value?'block':'none'}
@@ -120,7 +201,7 @@ function preview(id){previewUser=db.users.find(u=>u.id===id);go(5)}
 function exitView(){previewUser=null;go(8)}
 function historyTable(){
  let rows=db.reports.filter(r=>r.person===person)
- return table('Saved PDFs','Period|Created|File',rows.map(r=>tr([r.from+' – '+r.to,esc(r.created),btn('Download PDF',"openFile('"+r.key+"')",'link')])), '', 'No saved statements for this profile.')
+ return table('Saved PDFs · original snapshots','Period|Created|File',rows.map(r=>tr([r.from+' – '+r.to,esc(r.created),btn('Download PDF',"openFile('"+r.key+"')",'link')])), '', 'No saved statements for this profile.')
 }
 
 function btn(t,fn,cl='',i){return `<button class="${cl}" onclick="${fn}" type="button">${i==null?'':icon(i)}${t}</button>`}
@@ -150,7 +231,7 @@ let groups=expenses(cs,t.w);if(groups.length>5)groups=[...groups.slice(0,4),['Re
 let r=0,gradient=groups.map(([_,v],i)=>colors[i]+' '+r+'% '+(r+=100*v/t.cost)+'%').join(',')
 return `<div class=graphs><section class=card><div class=row><h2>Revenue & profit</h2><div class=flex><span class=legend><i class=dot style="background:#11284e"></i>Revenue</span><span class=legend><i class=dot style="background:#cc302d"></i>Net profit</span></div></div><div class=chart>${axes}<div class=bars>${bars}</div></div><div class="row end"><small>${t.mi.toLocaleString()} total miles</small><small>${t.mi?money(round(t.cost/t.mi)):'—'} cost / mile</small></div></section><section class=card><div class=row><h2>Expense breakdown</h2>${btn('Details','go(4)','link')}</div><div class=ring style="background:${gradient?'conic-gradient('+gradient+')':'#eff2f7'}"><div><small>Total costs</small>${money(t.cost)}</div></div>${groups.map(([k,v],i)=>`<div class="row line"><span class=legend><i class=dot style="background:${colors[i]}"></i>${k}</span><b>${money(v)}</b></div>`).join('')}</section></div>`}
 function tag(s){return '<span class="tag '+(['Booked','Invoiced'].includes(s)?'orange':s==='In transit'?'blue':'')+'">'+esc(s)+'</span>'}
-function loadTable(ls,home=false){return table(home?'Recent loads':'Loads · '+ls.length,'Load ID|Route|Driver|Delivery|Status|Gross rate'+(home?'':'|RPM|Pay|Files'),ls.map(l=>tr(['<b class=link>'+esc(l.ref)+'</b>','<b>'+esc(l.origin||'TBD')+' → '+esc(l.dest||'TBD')+'</b><small>'+esc(l.broker)+'</small>',(l.person?nameOf(l.person):l.owner?'Self-driven':'Unassigned')+(l.owner?'<small>'+nameOf(l.owner)+'</small>':'')+'<small>'+ (l.truck?'Truck '+esc(l.truck):'No truck')+'</small>',l.date?dt(l.date):'Unscheduled',tag(l.status),'<b>'+money(gross(l))+'</b>',...(home?[]:[miles(l)?money(round(gross(l)/miles(l))):'—',money(carrierCost(l)),[l.rc?'RC':'',l.pod?'POD':''].join(' ')||'—'])],`edit('loads','${l.id}')`)),home?btn('View all loads','go(1)','link'):btn('Export CSV','csv()','bare'))}
+function loadTable(ls,home=false){return table(home?'Recent loads':'Loads · '+ls.length,'Load ID|Route|Driver|Delivery|Status|Gross rate'+(home?'':'|RPM|MC split|Pay cost|Files'),ls.map(l=>tr(['<b class=link>'+esc(l.ref)+'</b>','<b>'+esc(l.origin||'TBD')+' → '+esc(l.dest||'TBD')+'</b><small>'+esc(l.broker)+'</small>',(l.person?nameOf(l.person):l.owner?'Self-driven':'Unassigned')+(l.owner?'<small>'+nameOf(l.owner)+'</small>':'')+'<small>'+ (l.truck?'Truck '+esc(l.truck):'No truck')+'</small>',l.date?dt(l.date):'Unscheduled',tag(l.status),'<b>'+money(gross(l))+'</b>',...(home?[]:[miles(l)?money(round(gross(l)/miles(l))):'—',esc(splitInfo(l).detail),money(carrierCost(l)),[l.rc?'RC':'',l.pod?'POD':''].join(' ')||'—'])],`edit('loads','${l.id}')`)),home?btn('View all loads','go(1)','link'):btn('Export CSV','csv()','bare'))}
 function render(){
 $('menu').innerHTML=[0,1,2,7,3,4,5,6,8].map(i=>(i===0?'<div class=group>Workspace</div>':i===3?'<div class=group>Finance</div>':'')+btn(pages[i],'go('+i+')',page===i?'on':'',i===7?1:i===8?2:i)).join('')
 if(accessView())return
@@ -163,7 +244,8 @@ let t=totals(ls,cs),open=db.loads.filter(l=>earned(l)&&l.status!=='Paid').sort((
 let stats=metrics([['Gross revenue',money(t.rev),ls.length+' delivered loads',7],['Total expenses',money(t.cost),'Includes '+money(t.w)+' in pay',6],['Net profit',money(t.profit),t.margin+' profit margin',8],['Revenue / mile',t.mi?'$'+(t.rev/t.mi).toFixed(2):'—',sum(ls,l=>+l.dead)+' deadhead miles',1]])
 let undated=db.loads.filter(l=>!l.date).length
 if(undated&&[0,1,4].includes(page))app.innerHTML+='<div class="note row noprint">'+undated+' load'+(undated===1?' has':'s have')+' no delivery date. These loads stay outside dated reports and statements.'+btn('View unscheduled',"allDates=true;go(1);filter='Unscheduled';render()",'link')+'</div>'
-if(page===0)app.innerHTML+=stats+charts(ls,cs,t)+loadTable(all.slice(0,5),true)+table('Needs attention','Follow-up|Loads|Value',[['Missing POD',ls.filter(l=>!l.pod)],['Ready to invoice',ls.filter(l=>l.pod&&l.status==='Delivered')],['Unpaid invoices',ls.filter(l=>l.status==='Invoiced')]].map(([k,a])=>tr([esc(k),a.length,money(sum(a,gross))],`allDates=false;go(1);filter='${k}';render()`)))
+if(page===0)app.innerHTML+=stats+'<div class=note>After driver and owner pay <b>'+money(round(t.rev-t.w))+'</b> before expenses · See Profit &amp; loss for recipient payouts.</div>'+charts(ls,cs,t)+loadTable(all.slice(0,5),true)+table('Needs attention','Follow-up|Loads|Value',[['Missing POD',ls.filter(l=>!l.pod)],['Ready to invoice',ls.filter(l=>l.pod&&l.status==='Delivered')],['Unpaid invoices',ls.filter(l=>l.status==='Invoiced')]].map(([k,a])=>tr([esc(k),a.length,money(sum(a,gross))],`allDates=false;go(1);filter='${k}';render()`)))
+if(page===3)app.innerHTML+='<p class="note">MC percentages come from the load agreement. Avoid entering them again here. Choose Chargeback for a separate deduction from a recipient. Carrier expenses alone never reduce their payout.</p>'
 if(page===1||page===3){
 app.innerHTML+=`<div class="flex sub"><input placeholder="Search ${page===1?'loads, brokers, drivers':'expenses, drivers'}" value="${esc(query)}" oninput="query=this.value;list()">${select(['All',...(page===1?[...statuses,'Unscheduled','Missing POD','Ready to invoice','Unpaid invoices']:kinds)],filter,"filter=this.value;if(filter==='Unscheduled'){allDates=true;render()}else list()")}</div><div id=list></div>`;list()}
 if(page===2||page===7)app.innerHTML+=roster(page===7)
@@ -172,27 +254,28 @@ if(page===4){
 let units=[...new Set([...ls,...cs].map(x=>x.truck).filter(Boolean))]
 if(!units.includes(truck))truck=''
 if(truck){ls=ls.filter(l=>l.truck===truck);cs=cs.filter(c=>c.truck===truck);t=totals(ls,cs)}
-app.innerHTML+=`<div class="row sub"><h2>Jaabo Express · ${demo?'SAMPLE · ':''}${dates} · ${truck?'Truck '+esc(truck):'Fleet'}</h2><div class=noprint>${select([['','All trucks'],...units.map(u=>[u,'Truck '+u])],truck,'truck=this.value;render()')}</div></div>`+table('Profit & loss','Item|Amount',[tr(['Linehaul',money(sum(ls,l=>+l.rate))]),tr(['Accessorials',money(sum(ls,l=>+l.extra))]),tr(['Gross revenue',money(t.rev)],'','total'),...expenses(cs,t.w).map(([k,v])=>tr([k,money(-v)])),tr(['Total expenses',money(t.cost)]),tr(['Net profit · '+t.margin,money(t.profit)],'','total')],btn('Export CSV','csv()','link'))+table('Truck performance','Unit|Loads|Miles|RPM|Expenses|Profit|Margin',[...new Set([...ls,...cs].map(x=>x.truck||''))].map(u=>{let a=ls.filter(l=>l.truck===u),v=totals(a,cs.filter(c=>(c.truck||'')===u));return tr([esc(u||(a.length?'Unassigned / overhead':'Fleet overhead')),a.length,v.mi,v.mi?money(round(v.rev/v.mi)):'—',money(v.cost),money(v.profit),v.margin])}))+'<p>Revenue and pay use delivery dates. Costs use entry dates selected on expenses. Fleet overhead stays separate from individual trucks. Advances and chargebacks affect statements only.</p>'}
+app.innerHTML+=`<div class="row sub"><h2>Jaabo Express · ${demo?'SAMPLE · ':''}${dates} · ${truck?'Truck '+esc(truck):'Fleet'}</h2><div class=noprint>${select([['','All trucks'],...units.map(u=>[u,'Truck '+u])],truck,'truck=this.value;render()')}</div></div>`+table('Profit & loss','Item|Amount',[tr(['Linehaul',money(sum(ls,l=>+l.rate))]),tr(['Accessorials',money(sum(ls,l=>+l.extra))]),tr(['Gross revenue',money(t.rev)],'','total'),tr(['MC fees included in revenue · reference only',money(sum(ls.filter(l=>splitInfo(l).explicit),l=>splitInfo(l).remaining))]),tr(['After driver and owner pay · before expenses',money(round(t.rev-t.w))]),...expenses(cs,t.w).map(([k,v])=>tr([k,money(-v)])),tr(['Total expenses',money(t.cost)]),tr(['Net profit · '+t.margin,money(t.profit)],'','total')],btn('Export CSV','csv()','link'))+table('Truck performance','Unit|Loads|Miles|RPM|Expenses|Profit|Margin',[...new Set([...ls,...cs].map(x=>x.truck||''))].map(u=>{let a=ls.filter(l=>l.truck===u),v=totals(a,cs.filter(c=>(c.truck||'')===u));return tr([esc(u||(a.length?'Unassigned / overhead':'Fleet overhead')),a.length,v.mi,v.mi?money(round(v.rev/v.mi)):'—',money(v.cost),money(v.profit),v.margin])}))+'<p>Revenue and pay use delivery dates. Costs use entry dates selected on expenses. Fleet overhead stays separate from individual trucks. Advances and chargebacks affect statements only.</p>'}
+if(page===4)app.innerHTML+=settlementRegister(ls,cs)
 if(page===5)statement()
 if(page===4){let logo=$('logo').parentNode.cloneNode(true);logo.classList.add('printLogo');logo.firstChild.removeAttribute('id');app.prepend(logo)}
 if(page===6){let a=open.filter(l=>l.status==='Invoiced'),b=open.filter(l=>l.status==='Delivered'),age=l=>Math.floor((Date.parse(today)-Date.parse(l.date))/86400000)
 app.innerHTML+=metrics([['Outstanding',money(sum(open,gross)),open.length+' loads',7],['Unbilled',money(sum(b,gross)),b.length+' delivered',5],['Invoiced',money(sum(a,gross)),a.length+' awaiting payment',6],['30+ days',money(sum(open.filter(l=>age(l)>=30),gross)),'Since delivery',11]])+table('Outstanding freight','Load|Broker|Delivery|Age|POD|Status|Amount|Action',open.map(l=>tr([btn(esc(l.ref),`edit('loads','${l.id}')`,'link'),esc(l.broker||'—'),l.date||'Unscheduled',l.date?age(l)+' days':'—',l.pod?'On file':'Missing',tag(l.status),money(gross(l)),btn(l.status==='Delivered'?'Mark invoiced':'Mark paid',`advance('${l.id}')`,'link')])))}
 }
-function payLabel(p){return p.method===methods[0]?+p.pay+'% of gross':'$'+(+p.pay)+(p.method===methods[1]?' / mi':' / load')}
+function payLabel(p){return p.method===mcBasis?'Gross less '+(+p.pay)+'% MC':p.method===methods[0]?+p.pay+'% of gross':'$'+(+p.pay)+(p.method===methods[1]?' / mi':' / load')}
 function list(){
 let loads=page===1,a=(loads?db.loads:db.costs).filter(x=>loads&&allDates||within(x)).filter(x=>[x.ref,x.origin,x.dest,x.broker,x.truck,x.notes,x.desc,x.category,driver(x.person)?.name,driver(x.owner)?.name].join(' ').toLowerCase().includes(query.toLowerCase())).filter(x=>!filter||filter==='All'||x.status===filter||x.kind===filter||(loads&&filter==='Unscheduled'&&!x.date)||(filter==='Missing POD'&&earned(x)&&!x.pod)||(filter==='Ready to invoice'&&x.pod&&x.status==='Delivered')||(filter==='Unpaid invoices'&&x.status==='Invoiced')).sort((a,b)=>b.date.localeCompare(a.date))
 $('list').innerHTML=loads?loadTable(a):table('Entries · '+a.length,'Date|Description|Category|Treatment|Driver|Truck|Amount',a.map(c=>tr([c.date,'<b class=link>'+esc(c.desc)+'</b>',esc(c.category),esc(c.kind),c.person?nameOf(c.person):'—',esc(c.truck||'Fleet'),money(amount(c))],`edit('costs','${c.id}')`)),btn('Export CSV','csv()','link'))+'<p>Click an entry to edit it or open its receipt.</p>'}
 const MC='mc',omits=new Map()
 let selection='',unitFilter='',currentDoc
-const fullFields={logo:'Jaabo logo',company:'Carrier name',mc:'MC number',title:'Statement type',recipient:'Recipient name',period:'Reporting dates',date:'Delivery date',ref:'Load ID',truck:'Truck',driver:'Driver',owner:'Owner-operator',broker:'Broker',route:'Route',loaded:'Loaded miles',dead:'Deadhead',miles:'Total miles',rate:'Linehaul',extra:'Accessorials',gross:'Gross revenue',terms:'Pay terms',flow:'Who pays',driverPay:'Driver earnings',ownerPay:'Owner net pay',cost:'Carrier pay cost',pay:'Recipient earnings',adjDate:'Adjustment date',kind:'Adjustment type',desc:'Description',amount:'Adjustment amount',overall:'Summary',total:'Net total',footer:'Footer',note:'Custom note'}
+const fullFields={logo:'Jaabo logo',company:'Carrier name',mc:'MC number',title:'Statement type',recipient:'Recipient name',period:'Reporting dates',date:'Delivery date',ref:'Load ID',truck:'Truck',driver:'Driver',owner:'Owner-operator',broker:'Broker',route:'Route',loaded:'Loaded miles',dead:'Deadhead',miles:'Total miles',rate:'Linehaul',extra:'Accessorials',gross:'Gross revenue',split:'MC split / balance',terms:'Pay terms',flow:'Who pays',driverPay:'Driver earnings',ownerPay:'Owner net pay',cost:'Carrier pay cost',pay:'Recipient earnings',adjDate:'Adjustment date',kind:'Adjustment type',desc:'Description',amount:'Adjustment amount',overall:'Summary',total:'Net total',footer:'Footer',note:'Custom note'}
 const ownerNet=l=>round(ownerGross(l)-(l.owner&&l.flow===flows[1]?pay(l):0))
 function scope(){return person===MC?'MC':isOwner(driver(person))?'Owner-operator':'Driver'}
 function defaults(role){
- let base='logo company mc title recipient period date ref truck driver route miles adjDate kind desc amount overall total footer note '+(role==='Driver'?'':'gross ')
+ let base='logo company mc title recipient period date ref truck driver route miles adjDate kind desc amount overall total footer note '+'gross '+(role==='MC'?'':'split ')
  return {fields:(base+(role==='MC'?'owner driverPay ownerPay flow cost':'terms pay flow')).split(' '),company:'Jaabo Express',mc:'',note:''}
 }
 function config(){return db.prefs[scope()]||defaults(scope())}
-function eligible(role){return Object.keys(fullFields).filter(k=>!(role==='MC'?['terms','pay','recipient']:role==='Driver'?['ownerPay','cost','driverPay']:['cost','ownerPay']).includes(k))}
+function eligible(role){return Object.keys(fullFields).filter(k=>!(role==='MC'?['terms','pay','recipient','split']:role==='Driver'?['ownerPay','cost','driverPay']:['cost','ownerPay']).includes(k))}
 function included(x){return !omits.has(x.id)}
 function statementRows(){
  let role=scope(),mc=role==='MC',owner=role==='Owner-operator'
@@ -206,16 +289,18 @@ function buildReport(){
  const {role,mc,owner,ls,cs}=statementRows(),cfg=config(),has=k=>cfg.fields.includes(k)
  let loads=ls.filter(included),costs=cs.filter(included),payFor=l=>mc?carrierCost(l):owner?ownerGross(l):pay(l)
  let grossTotal=sum(loads,gross),w=sum(loads,payFor),plus=sum(costs.filter(c=>delta(c)>0),delta),minus=sum(costs.filter(c=>delta(c)<0),delta)
- let due=round(mc?grossTotal-w-sum(costs,amount):w+plus+minus)
- let metrics=mc?[['Gross revenue',grossTotal],['Carrier pay cost',w],['Expenses',sum(costs,amount)]]:[['Gross pay',w],['Additions',plus],['Deductions',Math.abs(minus)]]
+ let outside=mc||owner?0:sum(loads.filter(byOwner),pay)
+ let due=round(mc?grossTotal-w-sum(costs,amount):w+plus+minus-outside)
+ let lines=mc?[]:financialLines(loads,costs,owner,has,w,plus,minus,due)
+ let metrics=mc?[['Gross revenue',grossTotal],['Carrier pay cost',w],['Expenses',sum(costs,amount)]]:[['Jaabo base pay',round(w-outside)],['Additions',plus],['Deductions',Math.abs(minus)]]
  if(!has('overall'))metrics=[]
- if(has('total'))metrics.push([mc?'Net operating profit':'Net settlement',due])
+ if(has('total'))metrics.push([mc?'Net operating profit':'Net from Jaabo',due])
  let heading=[has('title')?(mc?'MC operating statement':role+' statement'):'',has('recipient')&&!mc?driver(person).name:''].filter(Boolean).join(' · ')
  let sub=[has('company')?cfg.company:'',has('mc')&&cfg.mc?'MC '+cfg.mc:'',has('period')?from+' – '+to:''].filter(Boolean).join('   /   ')
- let columns=['date','ref','truck','driver','owner','broker','route','loaded','dead','miles','rate','extra','gross','terms','flow','driverPay','ownerPay','cost','pay'].filter(k=>has(k)&&eligible(role).includes(k))
+ let columns=['date','ref','truck','driver','owner','broker','route','loaded','dead','miles','rate','extra','gross','split','terms','flow','driverPay','ownerPay','cost','pay'].filter(k=>has(k)&&eligible(role).includes(k))
  let adj=['adjDate','truck','driver','owner','kind','desc','amount'].filter(has)
  let loadRows=loads.map(l=>{
- let v={...l,driver:driver(l.person)?.name||(l.owner?'Self-driven':'—'),owner:driver(l.owner)?.name||'—',route:(l.origin||'TBD')+' → '+(l.dest||'TBD'),miles:miles(l),gross:money(gross(l)),rate:money(+l.rate),extra:money(+l.extra),terms:payLabel(owner?ownerTerms(l):l),flow:l.owner&&l.person?l.flow:l.owner?'Self-driven':'Jaabo',driverPay:money(pay(l)),ownerPay:money(ownerNet(l)),cost:money(carrierCost(l)),pay:money(payFor(l))}
+ let v={...l,split:splitInfo(l).detail,driver:driver(l.person)?.name||(l.owner?'Self-driven':'—'),owner:driver(l.owner)?.name||'—',route:(l.origin||'TBD')+' → '+(l.dest||'TBD'),miles:miles(l),gross:money(gross(l)),rate:money(+l.rate),extra:money(+l.extra),terms:payLabel(owner?ownerTerms(l):l),flow:l.owner&&l.person?l.flow:l.owner?'Self-driven':'Jaabo',driverPay:money(pay(l)),ownerPay:money(ownerNet(l)),cost:money(carrierCost(l)),pay:money(payFor(l))}
  return columns.map(k=>String(v[k]??'—')||'—')})
  let costRows=costs.map(c=>{
  let who=driver(c.person),v={...c,adjDate:c.date,kind:mc?c.category:c.kind,amount:money(mc?-amount(c):delta(c)),driver:who&&!isOwner(who)?who.name:'—',owner:isOwner(who)?who.name:'—'}
@@ -223,7 +308,7 @@ function buildReport(){
  let sections=[]
  if(columns.length)sections.push(['Delivered loads',columns.map(k=>fullFields[k]),loadRows])
  if(adj.length&&costRows.length)sections.push([mc?'Operating expenses':'Adjustments',adj.map(k=>fullFields[k]),costRows])
- return {payers:role==='Driver'&&has('flow')&&has('pay')&&has('overall')&&loads.some(l=>l.owner&&l.flow===flows[0])?[sum(loads.filter(l=>!l.owner||l.flow!==flows[0]),pay),sum(loads.filter(l=>l.owner&&l.flow===flows[0]),pay)]:null,titleText:has('title')?(mc?'MC operating statement':role+' settlement'):'',forName:has('recipient')&&!mc?driver(person).name:'',carrier:[has('company')?cfg.company:'',has('mc')&&cfg.mc?'MC '+cfg.mc:''].filter(Boolean).join(' · '),dates:has('period')?from+' to '+to:'',role,heading,sub,metrics,sections,due,logo:has('logo'),note:has('note')?cfg.note:'',footer:has('footer')?'Test statement · Generated '+today:'',count:loads.length,adjustments:costs.length}
+ return {lines,payers:role==='Driver'&&has('flow')&&has('pay')&&has('overall')&&loads.some(l=>l.owner&&l.flow===flows[0])?[sum(loads.filter(l=>!l.owner||l.flow!==flows[0]),pay),sum(loads.filter(l=>l.owner&&l.flow===flows[0]),pay)]:null,titleText:has('title')?(mc?'MC operating statement':role+' settlement'):'',forName:has('recipient')&&!mc?driver(person).name:'',carrier:[has('company')?cfg.company:'',has('mc')&&cfg.mc?'MC '+cfg.mc:''].filter(Boolean).join(' · '),dates:has('period')?from+' to '+to:'',role,heading,sub,metrics,sections,due,logo:has('logo'),note:has('note')?cfg.note:'',footer:has('footer')?'Test statement · Generated '+today:'',count:loads.length,adjustments:costs.length}
 }
 function carrierPDF(){
  const saved={person,unitFilter,selection,omits:new Map(omits),currentDoc}
@@ -247,14 +332,14 @@ function statement(){
  if(!units.includes(unitFilter))unitFilter=''
  let doc=currentDoc=buildReport()
  let tabs=[true,false].map(o=>'<button type="button" aria-pressed="'+(o===owner)+'" class="'+(o===owner?'primary':'')+'" onclick="switchPayee('+o+')" '+(payees(o).length?'':'disabled')+'>'+(o?'Owner-operators':'Drivers')+'</button>').join('')
- app.innerHTML+='<section class="card noprint sub"><div class=flex>'+tabs+'<select aria-label="Settlement recipient" onchange="person=this.value;unitFilter=String();render()">'+opts(group.map(p=>[p.id,p.name]),person)+'</select>'+select([['','All trucks'],...units.map(x=>[x,'Truck '+x])],unitFilter,"unitFilter=this.value;render()")+'</div><div class="flex sub">'+btn('Customize fields','customize()')+btn('Select entries','chooseRows()')+btn('Add adjustment',"edit('costs')")+btn('Save copy','archivePDF()')+btn('CSV','reportCSV()')+'</div><p>'+doc.count+' loads · '+doc.adjustments+' adjustments included. Selections affect this statement only.</p></section>'
- app.innerHTML+='<div id=paperPreview></div><details class="card noprint"><summary style="cursor:pointer">View as text</summary><h2>'+esc(doc.heading)+'</h2><p>'+esc(doc.sub)+'</p>'+doc.metrics.map(([k,v])=>'<p>'+esc(k)+' '+money(v)+'</p>').join('')+doc.sections.map(([title,h,r])=>table(title,h.join('|'),r.map(row=>tr(row.map(esc))),'','No entries selected')).join('')+'<p>'+esc(doc.note)+'</p></details><div class="noprint sub">'+historyTable()+'</div>'
+ app.innerHTML+='<section class="card noprint sub"><div class=flex>'+tabs+'<select aria-label="Settlement recipient" onchange="person=this.value;unitFilter=String();render()">'+opts(group.map(p=>[p.id,p.name]),person)+'</select>'+select([['','All trucks'],...units.map(x=>[x,'Truck '+x])],unitFilter,"unitFilter=this.value;render()")+'</div><div class="flex sub">'+btn('Customize fields','customize()')+btn('Select entries','chooseRows()')+btn('Add adjustment',"edit('costs')")+btn('% deduction','percentageCharge()')+btn('Save copy','archivePDF()')+btn('CSV','reportCSV()')+'</div><p>'+doc.count+' loads · '+doc.adjustments+' adjustments included. '+(!config().fields.includes('gross')||!config().fields.includes('split')?'To show the full split, enable Gross revenue and MC split under Customize fields. ':'')+'Jaabo pays the net after deductions. Owner-paid driver earnings are shown separately.</p></section>'
+ app.innerHTML+='<div id=paperPreview></div><details class="card noprint"><summary style="cursor:pointer">View as text</summary><h2>'+esc(doc.heading)+'</h2><p>'+esc(doc.sub)+'</p>'+doc.metrics.map(([k,v])=>'<p>'+esc(k)+' '+money(v)+'</p>').join('')+breakdownHTML(doc)+doc.sections.map(([title,h,r])=>table(title,h.join('|'),r.map(row=>tr(row.map(esc))),'','No entries selected')).join('')+'<p>'+esc(doc.note)+'</p></details><div class="noprint sub">'+historyTable()+'</div>'
  if($('logo').naturalWidth)paperPreview(doc);else $('logo').onload=()=>paperPreview(currentDoc)
 }
 function customize(reset=false){
  let role=scope(),c=reset?defaults(role):config()
  let field=(key,label)=>'<label>'+label+'<input name="'+key+'" maxlength="100" value="'+esc(c[key])+'"></label>'
- popup('Customize '+role+' statement','<form id=design><div class=grid>'+field('company','Carrier name')+field('mc','MC number')+'</div>'+field('note','Optional note')+'<p class=note>Choose visible fields. Summary and net total are separate. Hidden columns still count in totals. Use Select entries to remove an amount.</p><div class="grid checks">'+eligible(role).map(k=>'<label><input name=field type=checkbox value="'+k+'" '+(c.fields.includes(k)?'checked':'')+'>'+fullFields[k]+'</label>').join('')+'</div><div class=row>'+btn('Defaults','customize(true)')+btn('Clear fields',"document.querySelectorAll('#design input[type=checkbox]').forEach(e=>e.checked=false)")+'<button class=primary>Apply to '+role+'</button></div></form>')
+ popup('Customize '+role+' statement','<form id=design><div class=grid>'+field('company','Carrier name')+field('mc','MC number')+'</div>'+field('note','Optional note')+'<p class=note>Choose visible fields. Summary and net total are separate. The MC split shows the fee or remainder before costs. Hide gross and MC split together to keep the load price private. Hidden columns still count in totals. Use Select entries to remove an amount.</p><div class="grid checks">'+eligible(role).map(k=>'<label><input name=field type=checkbox value="'+k+'" '+(c.fields.includes(k)?'checked':'')+'>'+fullFields[k]+'</label>').join('')+'</div><div class=row>'+btn('Defaults','customize(true)')+btn('Clear fields',"document.querySelectorAll('#design input[type=checkbox]').forEach(e=>e.checked=false)")+'<button class=primary>Apply to '+role+'</button></div></form>')
  $('design').onsubmit=async e=>{e.preventDefault();let d=new FormData(e.target),v=Object.fromEntries(d);v.fields=d.getAll('field');try{await save('prefs',{...db.prefs,[role]:v})}catch(e){alert(e.message)}}
 }
 function chooseRows(){
@@ -266,7 +351,7 @@ function reportName(ext){let c=config().fields;return ['Jaabo',c.includes('title
 function reportCSV(){
  let d=currentDoc,rows=[[d.heading],[d.sub],...d.metrics.map(([k,v])=>[k,money(v)])]
  for(let [title,heads,data] of d.sections)rows.push([title],heads,...data)
- rows.push([d.note],[d.footer])
+ if(d.lines.length)rows.push(['Settlement calculation'],...d.lines.map(([k,v])=>[k,money(v)]));rows.push([d.note],[d.footer])
  let text=rows.map(r=>r.map(c=>'"'+(/^[=+@-]/.test(c)?"'":'')+String(c).replaceAll('"','""')+'"').join(',')).join('\r\n')
  download(new Blob(['\ufeff'+text],{type:'text/csv'}),reportName('csv'))
 }
@@ -332,7 +417,7 @@ function sheets(d){
   let groups=adj?[
    ['Date',84,'adjDate'],['Type',91,'kind'],['Description',144,'desc'],['Truck',52,'truck'],['Assigned to',100,'driver','owner'],['Amount',90,'amount']
   ]:[
-   ['Load / date',78,'ref','date'],['Route',130,'route','broker'],['Assignment',98,'driver','owner','truck'],['Miles',45,'miles','loaded','dead'],['Who pays',100,'flow','terms'],['Freight',70,'gross','rate','extra'],['Pay split',86,'driverPay','ownerPay'],[mc?'Pay cost':'Earnings',72,'cost','pay']
+   ['Load / date',78,'ref','date'],['Route',130,'route','broker'],['Assignment',98,'driver','owner','truck'],['Miles',45,'miles','loaded','dead'],['Who pays',100,'flow','terms'],['Freight',70,'gross','rate','extra'],['MC split',90,'split'],['Pay split',86,'driverPay','ownerPay'],[mc?'Pay cost':'Earnings',72,'cost','pay']
   ]
   let cols=groups.map(([name,w,...ks])=>{
    ks=ks.filter(k=>idx(k)>=0)
@@ -383,6 +468,20 @@ function sheets(d){
   text('Jaabo   '+cash(d.payers[0])+'      /      Owner-operator   '+cash(d.payers[1]),44,y+31,10,navy,true)
   y+=49
  }
+ if(d.lines?.length){
+  let h=26+17*d.lines.length
+  if(y+h>730&&h<620)next()
+  text('Settlement calculation',34,y+14,12,navy,true);y+=22
+  for(let [label,v] of d.lines){
+   if(y+17>730)next()
+   let final=label==='Net payable by Jaabo'||label==='Balance to review'
+   rect(34,y,544,17,final?navy:light)
+   text(label,41,y+12,9,final?white:navy,final,411)
+   text(cash(v),571,y+12,9,final?white:v<0?red:navy,true,109,true)
+   y+=17
+  }
+  y+=6
+ }
  if(d.note)for(let l of wrap(d.note,535,10)){if(y>710)next();text(l,34,y+13);y+=15}
  end();return out
 }
@@ -409,23 +508,31 @@ let owner=key==='people'&&(id?isOwner(x):page===7&&!parent)
 let field=(k,t,type='text',v='',req=true)=>`<label>${t}<input name="${k}" type="${type}" ${req&&!load?'required':''} ${type==='number'?'min=0 step=0.01':'maxlength=130'} value="${esc(x[k]??v)}"></label>`
 let sel=(k,t,a,v='')=>`<label>${t}<select name="${k}">${opts(a,x[k]??v)}</select></label>`
 let file=(k,t)=>`<label class=wide>${t} ${x[k]&&!demo?btn('Download attachment',`openFile('${x[k]}')`,'link'):x[k]?'<a target="_blank" href="'+esc(x[k])+'">View existing file</a>':''}<input type=file name="${k}" accept="application/pdf,image/png,image/jpeg,image/webp"></label>`
-let who=sel('person',load?'Driver':'Driver / owner-operator',[['',load?'Unassigned':'Fleet / none'],...(load?drivers():db.people).map(y=>[y.id,y.name+(isOwner(y)?' · Owner':'')])],p?.id),unit=field('truck','Truck number','text',p?.truck,false),terms=sel('method','Pay basis',methods,p?.method)+field('pay','Pay rate (% or USD)','number',p?.pay||0)
+let who=sel('person',load?'Driver':'Driver / owner-operator',[['',load?'Unassigned':'Fleet / none'],...(load?drivers():db.people).map(y=>[y.id,y.name+(isOwner(y)?' · Owner':'')])],p?.id),unit=field('truck','Truck number','text',p?.truck,false),terms=sel('method','Pay basis',methods,p?.method)+field('pay','Rate (% or USD per basis)','number',p?.pay||0)
 let body=load?file('rc','Rate confirmation · PDF or image')+'<small class=wide>All fields are optional. Leave the load number blank for an automatic ID. You can add details later. Files up to 10 MB.</small>'+field('ref','Load number')+field('broker','Broker / shipper')+field('origin','Pickup city, state')+field('dest','Delivery city, state')+field('pickup','Pickup date','date')+field('date','Delivery date','date')+field('rate','Linehaul ($)','number')+field('extra','Accessorials ($)','number',0)+field('loaded','Loaded miles','number')+field('dead','Deadhead miles','number',0)+who+unit+terms+loadOwnerFields(sel,field)+sel('status','Load status',statuses)+field('notes','Notes / PO number','text','',false)+file('pod','Proof of delivery')+'<div class="note wide" id=estimate></div>':cost?field('desc','Description')+field('amount','Amount ($)','number')+field('date','Date','date',today)+sel('category','Category',cats)+sel('kind','Treatment',kinds,page===5?kinds[1]:kinds[0])+who+unit+file('receipt','Receipt')+'<p class=wide>Carrier expenses, reimbursements and bonuses count as costs. Reimbursements and bonuses increase settlement pay. Advances and chargebacks reduce it. Record each cost only once.</p>':peopleFields(x,sel,field,unit,terms,owner,parent)
 popup((id?'Edit ':'Add ')+(load?'load':cost?'expense or adjustment':owner?'owner-operator':'driver')+(demo?' · Sample':''),`<form id=entry><div class=grid>${body}</div><p class=red id=err></p><div class="row end">${id?btn('Delete','removeEntry()','bare red'):btn('Cancel','modal.close()','bare')}<button class=primary>Save ${load?'load':cost?'entry':owner?'owner':'driver'}</button></div></form>`)
 let f=$('entry'),el=f.elements
 if(load||cost)el.person.onchange=()=>{let y=driver(el.person.value);el.truck.value=y?.truck||'';if(load){el.method.value=y?.method||methods[0];el.pay.value=y?.pay||0;calc()}}
-function calc(){let a=Object.fromEntries(new FormData(f));$('estimate').textContent='Gross '+money(gross(a))+' · Driver '+money(pay(a))+(a.owner?' · Owner net '+money(round(ownerGross(a)-(a.flow===flows[1]?pay(a):0))):'')+' · Carrier cost '+money(carrierCost(a))+' · Before other costs '+money(round(gross(a)-carrierCost(a)))}
-if(load)wireLoad(el,calc)
+function calc(){let a=Object.fromEntries(new FormData(f));if(!a.person)a.pay='0';$('estimate').textContent='Gross '+money(gross(a))+' · '+splitInfo(a).detail+' · Driver '+money(pay(a))+(a.owner?' · Owner net '+money(round(ownerGross(a)-(a.flow===flows[1]?pay(a):0))):'')+' · Pay cost '+money(carrierCost(a))+' · Jaabo before expenses '+money(round(gross(a)-carrierCost(a)))+(a.owner&&a.person&&a.method===mcBasis?' · Set MC % only on the owner.':'')}
+if(key==='people')showTerms(el,owner)
+if(load){
+ wireLoad(el,calc)
+ el.method.onchange=()=>{el.pay.value='';calc()}
+ el.ownerMethod.onchange=()=>{el.ownerPay.value='';calc()}
+}
 window.removeEntry=async()=>{if(key==='people'&&[...db.reports,...db.loads,...db.costs,...db.people,...(db.users||[])].some(y=>y.person===id||y.owner===id))return alert('This person has linked records.');if(confirm('Remove this entry from the books?'))try{await save(key,db[key].filter(y=>y.id!==id))}catch(e){alert(e.message)}}
 f.onsubmit=async e=>{
 e.preventDefault();if(busy)return
 try{
 let a={...x,id:id||uid()},files=[]
 for(let [k,v] of new FormData(f)){if(typeof v==='string'){a[k]=v.trim();if(!a[k]&&el[k].required)throw Error('Complete the required fields.')}else if(v.size)files.push([k,v]);else if(v.name)throw Error('The attachment is empty.')}
-if(key==='people')a.type=types[owner?1:0]
-if(a.method===methods[0]&&+a.pay>100)throw Error('Percentage must be 0–100.')
+if(key==='people'){a.type=types[owner?1:0];if(!owner&&a.owner&&a.method===mcBasis)throw Error('Set the MC rate on the owner profile. Use driver pay terms here.')}
+if([methods[0],mcBasis].includes(a.method)&&+a.pay>100)throw Error('Percentage must be 0–100.')
 if(load){
-if(a.owner&&a.ownerMethod===methods[0]&&+a.ownerPay>100)throw Error('Owner percentage must be 0–100.')
+if(a.owner&&[methods[0],mcBasis].includes(a.ownerMethod)&&+a.ownerPay>100)throw Error('Owner percentage must be 0–100.')
+if((a.owner&&a.ownerMethod===mcBasis&&a.ownerPay==='')||(a.person&&a.method===mcBasis&&a.pay===''))throw Error('Enter the agreed MC percentage or select a different basis.')
+if(a.owner&&a.person&&a.method===mcBasis)throw Error('Set the MC percentage on the owner. Choose a driver share, mileage or flat pay for this linked driver.')
+if(!a.person){a.pay='0';a.method=methods[0]}
 if(!a.owner){a.ownerPay='0';a.flow=flows[0]}
 if(!a.person&&a.owner){a.pay='0';a.flow=flows[0]}
 if(!a.ref)a.ref='JB-'+a.id.slice(0,8).toUpperCase()
