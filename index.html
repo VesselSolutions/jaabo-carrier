@@ -155,10 +155,10 @@ function render(){
 $('menu').innerHTML=[0,1,2,7,3,4,5,6,8].map(i=>(i===0?'<div class=group>Workspace</div>':i===3?'<div class=group>Finance</div>':'')+btn(pages[i],'go('+i+')',page===i?'on':'',i===7?1:i===8?2:i)).join('')
 if(accessView())return
 let all=db.loads.filter(within).sort((a,b)=>b.date.localeCompare(a.date)),ls=all.filter(earned),cs=db.costs.filter(within).sort((a,b)=>b.date.localeCompare(a.date))
-const actions=[btn('Add load',"edit('loads')",'primary',9),btn('Add load',"edit('loads')",'primary',9),btn('Add driver',"edit('people')",'primary',9),btn('Add expense',"edit('costs')",'primary',9),btn('Print P&L','print()','primary'),btn('Print','print()')+btn('Download PDF','downloadStatement()','primary'),btn('Export CSV','csv()','primary'),btn('Add owner-operator',"edit('people')",'primary',9),btn('Add user','addUser()','primary',9)]
+const actions=[btn('Add load',"edit('loads')",'primary',9),btn('Add load',"edit('loads')",'primary',9),btn('Add driver',"edit('people')",'primary',9),btn('Add expense',"edit('costs')",'primary',9),btn('Carrier report PDF','carrierPDF()')+btn('Print P&L','print()','primary'),db.people.length?btn('Print','print()')+btn('Download PDF','downloadStatement()','primary'):'',btn('Export CSV','csv()','primary'),btn('Add owner-operator',"edit('people')",'primary',9),btn('Add user','addUser()','primary',9)]
 let selector=select([...(page===1?['All dates']:[]),'Last 7 days','Last 30 days','This week','This month','Last month','Last 90 days','Custom'],page===1&&allDates?'All dates':period,'changePeriod(this.value)')
 let dates=from+' – '+to
-app.innerHTML=`<header class=row><div><h1>${pages[page]}</h1><p>${['Your fleet’s financial performance','Manage freight, documents and delivery status','Team roster and default pay terms','Operating costs and settlement adjustments','Delivered freight and recorded costs','MC, driver and owner-operator settlements','All outstanding loads across all dates','Owner contracts and linked drivers','Manage test access and statement views'][page]}${demo?' · Sample data':' · Local test data only'}</p></div><div class=flex>${[2,6,7,8].includes(page)?'':selector}${page===0?btn('Add expense',"edit('costs')"):''}${actions[page]}</div></header><div class="note noprint"><a href="training.html" style="color:#132b50">Open training demo with sample loads, drivers and expenses →</a></div>`+(period==='Custom'&&!(page===1&&allDates)&&![2,6,7,8].includes(page)?'<div class="row sub noprint">'+dates+btn('Change dates',"changePeriod('Custom')",'link')+'</div>':'')
+app.innerHTML=`<header class=row><div><h1>${pages[page]}</h1><p>${['Your fleet’s financial performance','Manage freight, documents and delivery status','Team roster and default pay terms','Operating costs and settlement adjustments','Delivered freight and recorded costs','Driver and owner-operator settlements','All outstanding loads across all dates','Owner contracts and linked drivers','Manage test access and statement views'][page]}${demo?' · Sample data':' · Local test data only'}</p></div><div class=flex>${[2,6,7,8].includes(page)?'':selector}${page===0?btn('Add expense',"edit('costs')"):''}${actions[page]}</div></header><div class="note noprint"><a href="training.html" style="color:#132b50">Open training demo with sample loads, drivers and expenses →</a></div>`+(period==='Custom'&&!(page===1&&allDates)&&![2,6,7,8].includes(page)?'<div class="row sub noprint">'+dates+btn('Change dates',"changePeriod('Custom')",'link')+'</div>':'')
 let t=totals(ls,cs),open=db.loads.filter(l=>earned(l)&&l.status!=='Paid').sort((a,b)=>a.date.localeCompare(b.date))
 let stats=metrics([['Gross revenue',money(t.rev),ls.length+' delivered loads',7],['Total expenses',money(t.cost),'Includes '+money(t.w)+' in pay',6],['Net profit',money(t.profit),t.margin+' profit margin',8],['Revenue / mile',t.mi?'$'+(t.rev/t.mi).toFixed(2):'—',sum(ls,l=>+l.dead)+' deadhead miles',1]])
 let undated=db.loads.filter(l=>!l.date).length
@@ -225,12 +225,29 @@ function buildReport(){
  if(adj.length&&costRows.length)sections.push([mc?'Operating expenses':'Adjustments',adj.map(k=>fullFields[k]),costRows])
  return {payers:role==='Driver'&&has('flow')&&has('pay')&&has('overall')&&loads.some(l=>l.owner&&l.flow===flows[0])?[sum(loads.filter(l=>!l.owner||l.flow!==flows[0]),pay),sum(loads.filter(l=>l.owner&&l.flow===flows[0]),pay)]:null,titleText:has('title')?(mc?'MC operating statement':role+' settlement'):'',forName:has('recipient')&&!mc?driver(person).name:'',carrier:[has('company')?cfg.company:'',has('mc')&&cfg.mc?'MC '+cfg.mc:''].filter(Boolean).join(' · '),dates:has('period')?from+' to '+to:'',role,heading,sub,metrics,sections,due,logo:has('logo'),note:has('note')?cfg.note:'',footer:has('footer')?'Test statement · Generated '+today:'',count:loads.length,adjustments:costs.length}
 }
+function carrierPDF(){
+ const saved={person,unitFilter,selection,omits:new Map(omits),currentDoc}
+ try{person=MC;unitFilter=truck;omits.clear();currentDoc=buildReport();downloadStatement()}
+ finally{person=saved.person;unitFilter=saved.unitFilter;selection=saved.selection;omits.clear();saved.omits.forEach((v,k)=>omits.set(k,v));currentDoc=saved.currentDoc}
+}
+function payees(owner){
+ let paid=new Set(db.loads.filter(l=>within(l)&&earned(l)).map(l=>owner?l.owner:l.person))
+ return db.people.filter(p=>isOwner(p)===owner).sort((a,b)=>Number(paid.has(b.id))-Number(paid.has(a.id))||a.name.localeCompare(b.name))
+}
+function switchPayee(owner){person=payees(owner)[0]?.id||'';unitFilter='';render()}
 function statement(){
- if(!driver(person))person=MC
- let units=Array.from(new Set([...db.loads,...db.costs].map(l=>l.truck).filter(Boolean)))
+ if(!db.people.length){
+  person='';currentDoc=null
+  app.innerHTML+='<section class="card sub"><h2>Who are you paying?</h2><p>Add a driver or an owner-operator to prepare their first settlement.</p><div class=flex>'+btn('Add driver','go(2);edit(\'people\')','primary')+btn('Add owner-operator','go(7);edit(\'people\')')+'</div></section>'
+  return
+ }
+ if(!driver(person))person=(payees(true)[0]||payees(false)[0]).id
+ let owner=isOwner(driver(person)),group=payees(owner)
+ let units=Array.from(new Set([...db.loads.filter(l=>l[owner?'owner':'person']===person),...db.costs.filter(c=>c.person===person&&c.kind!==kinds[0])].map(l=>l.truck).filter(Boolean)))
  if(!units.includes(unitFilter))unitFilter=''
  let doc=currentDoc=buildReport()
- app.innerHTML+='<section class="card noprint sub"><div class=flex>'+select([[MC,'MC · Carrier'],...db.people.map(p=>[p.id,(isOwner(p)?'Owner · ':'Driver · ')+p.name])],person,"person=this.value;unitFilter='';render()")+select([['','All trucks'],...units.map(x=>[x,'Truck '+x])],unitFilter,"unitFilter=this.value;render()")+btn('Customize fields','customize()')+btn('Select entries','chooseRows()')+btn('Save copy','archivePDF()')+btn('CSV','reportCSV()')+(person===MC?'':btn('Add adjustment',"edit('costs')"))+'</div><p>'+doc.count+' loads · '+doc.adjustments+' adjustments / expenses included. Selections affect this statement only.</p></section>'
+ let tabs=[true,false].map(o=>'<button type="button" aria-pressed="'+(o===owner)+'" class="'+(o===owner?'primary':'')+'" onclick="switchPayee('+o+')" '+(payees(o).length?'':'disabled')+'>'+(o?'Owner-operators':'Drivers')+'</button>').join('')
+ app.innerHTML+='<section class="card noprint sub"><div class=flex>'+tabs+'<select aria-label="Settlement recipient" onchange="person=this.value;unitFilter=String();render()">'+opts(group.map(p=>[p.id,p.name]),person)+'</select>'+select([['','All trucks'],...units.map(x=>[x,'Truck '+x])],unitFilter,"unitFilter=this.value;render()")+'</div><div class="flex sub">'+btn('Customize fields','customize()')+btn('Select entries','chooseRows()')+btn('Add adjustment',"edit('costs')")+btn('Save copy','archivePDF()')+btn('CSV','reportCSV()')+'</div><p>'+doc.count+' loads · '+doc.adjustments+' adjustments included. Selections affect this statement only.</p></section>'
  app.innerHTML+='<div id=paperPreview></div><details class="card noprint"><summary style="cursor:pointer">View as text</summary><h2>'+esc(doc.heading)+'</h2><p>'+esc(doc.sub)+'</p>'+doc.metrics.map(([k,v])=>'<p>'+esc(k)+' '+money(v)+'</p>').join('')+doc.sections.map(([title,h,r])=>table(title,h.join('|'),r.map(row=>tr(row.map(esc))),'','No entries selected')).join('')+'<p>'+esc(doc.note)+'</p></details><div class="noprint sub">'+historyTable()+'</div>'
  if($('logo').naturalWidth)paperPreview(doc);else $('logo').onload=()=>paperPreview(currentDoc)
 }
